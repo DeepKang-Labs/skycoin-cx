@@ -166,6 +166,7 @@ func runTestCases(t *testrunner.TestRunner) {
 	t.Run("test-str.cx", valuetypes.CXSuccess, "str")
 	t.Run("test-str-compare.cx", valuetypes.CXSuccess, "str ordering with string.OrderingByByteValue (skycoin-cx#87, #183)")
 	t.Run("test-str-functions.cx", valuetypes.CXSuccess, "str comparison functions (skycoin-cx#183)")
+	t.Run("test-vm-strings.cx", valuetypes.CXSuccess, "str concatenation, equality, test, sprintf and printf %v on vm, past the output buffer")
 	t.RunWant("test-str-operators-removed.cx", valuetypes.CXCompilationError, "every operator on str is a compile error (skycoin-cx#183)",
 		"test-str-operators-removed.cx:15 str == str is not allowed, use string.EqualityByByteValue or string.EqualityByHeapPointer",
 		"test-str-operators-removed.cx:16 str != str is not allowed, use string.EqualityByByteValue or string.EqualityByHeapPointer",
@@ -198,8 +199,10 @@ func runTestCases(t *testrunner.TestRunner) {
 	t.Run("--enable=file test-os-sandbox.cx", valuetypes.CXSuccess, "program paths stay inside the sandbox (skycoin-cx#433)")
 	t.RunWant("test-os-directory.cx", valuetypes.CXRuntimeLibraryDisabled, "the directory functions are the file library", "library file is not enabled, enable it with --enable=file")
 	t.RunWant("--enable=file.DirectoryCreate,file.DirectoryList,file.DirectoryRemove test-os-directory.cx", valuetypes.CXRuntimeLibraryDisabled, "the directory functions are single operations of the file library (D119)", "operation file.Open is not enabled, enable it with --enable=file.Open")
-	t.RunWant("--enable=file --executor=vm test-os-directory.cx", valuetypes.CXRuntimeNotImplemented, "the directory functions take a str path, which vm does not run", "cannot run on vm: opcode outside subset os.Create in fileWrite")
+	t.RunWant("--enable=file --executor=vm test-os-directory.cx", valuetypes.CXRuntimeNotImplemented, "the typed file writes stay on the old loop", "cannot run on vm: opcode outside subset os.WriteUI8 in fileWrite")
 	t.Run("--enable=osproc test-osproc-run-empty.cx", valuetypes.CXSuccess, "osproc.Run with an empty command returns osproc.RUN_EMPTY_CMD")
+	t.RunWant("--enable=file,osproc --executor=old test-vm-host.cx", 3, "os.Args, the clock, os.Create, os.WriteStr, os.WriteUI8Slice, os.ReadAllText, os.Remove, osproc.Run and os.Exit, on the old loop", "0\nbefore exit\n")
+	t.RunWant("--enable=file,osproc --executor=vm test-vm-host.cx", 3, "the same host calls on vm", "0\nbefore exit\n")
 	t.Run("test-cx-constants.cx", valuetypes.CXSuccess, "cx package constants (skycoin-cx#84)")
 	t.RunWant("--enable=net --executor=old test-net-tcp.cx", valuetypes.CXSuccess, "TCP through the batched net library on the old loop (skycoin-cx#508)", "server read 2 bytes, first 104\nclient read 3 bytes, last 33\nclosed\n")
 	t.RunWant("--enable=net --executor=vm test-net-tcp.cx", valuetypes.CXSuccess, "TCP through the batched net library on vm (skycoin-cx#508)", "server read 2 bytes, first 104\nclient read 3 bytes, last 33\nclosed\n")
@@ -666,6 +669,7 @@ func runTestCases(t *testrunner.TestRunner) {
 	t.RunWant("-heap-initial 0 test-gc-array-field.cx", valuetypes.CXSuccess, "the GC follows the pointers, strs and slices in the array fields of a struct on the heap", "gc ok\n")
 	t.RunWant("-heap-initial 0 test-gc-slice-struct.cx", valuetypes.CXSuccess, "the GC follows the pointers, slices and strs in the struct elements of a slice, and a pointer into a slice moves with it", "gc ok\n")
 	t.RunWant("-heap-initial 0 test-gc-nested.cx", valuetypes.CXSuccess, "the GC follows arrays of structs holding slices of structs holding pointers and str arrays, and a ring of pointers", "gc ok\n")
+	t.RunWant("-heap-initial 0 test-gc-slice-of-slices.cx", valuetypes.CXSuccess, "the GC follows every level of a slice of slices, in a local, a global and a nested slice literal", "gc ok\n")
 	t.RunWant("--executor=vm test-escape-frame.cx", valuetypes.CXSuccess, "a local whose address does not outlive the call stays in the frame",
 		"10\n12\n13\n4\n6\n14\n")
 	t.RunWant("test-address-literal.cx", valuetypes.CXSuccess, "&T{} as a var initializer, :=, an array element, a field, a struct literal field, append, an argument and a return gives a new T each time",

@@ -100,7 +100,7 @@ func StepApply(state []byte, spec Spec, call Call) (Step, *Refusal) {
 	modeRandomSeed(prgrm, step.StepPreviousHash)
 	prgrm.CxIrState.CxIrStateManagerGrowBoundary()
 	prgrm.CxIrState.StringPool.StringPoolFreeze()
-	fn, problem := chainCallFunction(prgrm, call)
+	fn, problem := chainCallFunction(prgrm, spec, call)
 	if problem != nil {
 		return step, problem
 	}
@@ -152,9 +152,9 @@ func chainRunCheck(prgrm *ast.CXProgram, step string) *Refusal {
 func chainStepFinish(prgrm *ast.CXProgram, step Step) (Step, *Refusal) {
 	clear(prgrm.Memory[prgrm.Stack.StartsAt : prgrm.Stack.StartsAt+prgrm.Stack.Size])
 	prgrm.Stack.Pointer = 0
-	prgrm.CallCounter = 0
+	prgrm.CallStackTop = 0
 	clear(prgrm.CallStack)
-	prgrm.Terminated = false
+	prgrm.ProgramHalted = false
 	state, err := ast.CXProgramSerialize(prgrm, true, nil)
 	if err != nil {
 		return step, refusalNew(RefusalCodeState, "the state does not serialize: %v", err)

@@ -11,7 +11,7 @@ determinism-evidence: ## Export chain states, steps, refusals and regenerated re
 
 determinism-compare: ## Strictly compare evidence of all six required CI lanes under DETERMINISM_DIR
 	go run ./t0-cx-tools-determinism -compare="$(DETERMINISM_DIR)" -tags="$(TAGS)"
-.PHONY: records llvm-clang build build-tinygo build-wasm-tinygo build-image-core build-mcu run-mcu flash-mcu release-archives check-reproducible release-notes lint vulncheck build-gui build-debug build-wasm test-wasm build-tests test test-all test-ptr64 test-386 test-go vet vet-gui check-tiers check-inits check-ifaces check-json check-environment check-dependencies dependencies check-recovers check-panic check-assert check-objmodel check-names check-parser check-vmloop check-strhot check-strhot-gui test-gui generate-objmodel generate-gidtags check-gidtags names-csv check build-parser bench-compare clean help
+.PHONY: records llvm-clang build build-tinygo build-wasm-tinygo build-image-core build-mcu run-mcu flash-mcu release-archives check-reproducible release-notes lint vulncheck build-gui build-debug build-wasm test-wasm build-tests test test-all test-ptr64 test-386 test-go vet vet-gui check-tiers check-inits check-ifaces check-json check-environment check-dependencies dependencies check-recovers check-panic check-assert check-objmodel check-names check-parser check-vmloop check-vmsize check-strhot check-strhot-gui test-gui generate-objmodel generate-gidtags check-gidtags names-csv check build-parser bench-compare clean help
 
 CXEXE := cx
 EXE :=
@@ -74,7 +74,7 @@ build: ## Build cx and the cx build cores, cx-core and one per system library se
 	go build -tags="$(TAGS)" -o ./bin/$(CXEXE) ./t11-cx-command-cx
 	@coredir=./bin; exe=$(EXE); goflags=; $(CORE_BUILD)
 
-release-archives: ## Build the archives of release VERSION (a v tag) for RELEASE_PLATFORMS with cgo off, and SHA256SUMS, into RELEASE_DIR
+release-archives: ## Build the archives of release VERSION (a v tag) for RELEASE_PLATFORMS with cgo off, cx.wasm, cx-core.wasm, cx-core-image.wasm and the wasm_exec files of Go, and SHA256SUMS, into RELEASE_DIR
 	@case "$(VERSION)" in v[0-9]*) ;; *) echo "give the tag, as in make release-archives VERSION=v0.9.0"; exit 1 ;; esac
 	rm -rf $(RELEASE_DIR)
 	@set -e; for platform in $(RELEASE_PLATFORMS); do \
@@ -90,19 +90,33 @@ release-archives: ## Build the archives of release VERSION (a v tag) for RELEASE
 		else tar -C $(RELEASE_DIR) -czf $(RELEASE_DIR)/$$name.tar.gz $$name; fi; \
 		rm -r $(RELEASE_DIR)/$$name; \
 	done
-	cd $(RELEASE_DIR) && sha256sum cx-* > SHA256SUMS && cat SHA256SUMS
+	@set -e; export GOOS=js GOARCH=wasm CGO_ENABLED=0 GOTOOLCHAIN=$(GO_RELEASE_TOOLCHAIN); \
+		echo go build -trimpath -ldflags=\"-s -X main.VERSION=$(VERSION:v%=%)\" -tags=\"$(TAGS)\" -o $(RELEASE_DIR)/cx.wasm ./t11-cx-command-cx; \
+		go build -trimpath -ldflags="-s -X main.VERSION=$(VERSION:v%=%)" -tags="$(TAGS)" -o $(RELEASE_DIR)/cx.wasm ./t11-cx-command-cx; \
+		go build -trimpath -ldflags=-s -tags="$(TAGS) cxcore" -o $(RELEASE_DIR)/cx-core.wasm ./t6-cx-command-core; \
+		go build -trimpath -ldflags=-s -tags="$(TAGS)" -o $(RELEASE_DIR)/cx-core-image.wasm ./t4-cx-command-image; \
+		cp "$$(go env GOROOT)/lib/wasm/wasm_exec.js" "$$(go env GOROOT)/lib/wasm/wasm_exec_node.js" $(RELEASE_DIR)/
+	cd $(RELEASE_DIR) && sha256sum cx-* cx.wasm wasm_exec.js wasm_exec_node.js > SHA256SUMS && cat SHA256SUMS
 
 check-reproducible: ## Build cx and cx-core for RELEASE_PLATFORMS twice with the release flags and GO_RELEASE_TOOLCHAIN, the second time with an empty build cache, and fail when a binary differs
 	GOTOOLCHAIN=$(GO_RELEASE_TOOLCHAIN) TAGS="$(TAGS)" ./check-reproducible.sh $(RELEASE_PLATFORMS)
 
-release-notes: ## Print the release notes of VERSION, its CHANGELOG.md section or else the Unreleased section
+release-notes: ## Print the release notes of VERSION, its CHANGELOG.md section or else the Unreleased section, without the entries the CHANGELOG.md of the tag PREVIOUS already had
 	@echo "The GUI build of cx (the cxfx tag with sys/gl, sys/glfw and sys/gltext) is not included, since it needs cgo. Build it from source with make build-gui. \`cx build --target=llvm\` needs clang on your machine, see docs/LlvmTarget.md."
 	@echo
-	@awk -v version="### $(VERSION)" ' \
+	@mkdir -p bin; if test -n "$(PREVIOUS)"; then git show "$(PREVIOUS):CHANGELOG.md"; fi > bin/release-notes-previous.txt
+	@if test -n "$(PREVIOUS)"; then echo "Changes since $(PREVIOUS)."; echo; fi
+	@awk -v version="### $(VERSION)" -v previousfile=bin/release-notes-previous.txt ' \
+		BEGIN { while ((getline entry < previousfile) > 0) if (entry ~ /^- /) previous[entry] = 1 } \
 		/^### / { inversion = ($$0 == version || index($$0, version " ") == 1); inunreleased = ($$0 == "### Unreleased"); next } \
-		inversion { found = found $$0 "\n" } \
-		inunreleased { unreleased = unreleased $$0 "\n" } \
+		/^- / && ($$0 in previous) { next } \
+		/^#### / { heading = $$0 "\n\n"; next } \
+		/^- / { line = heading $$0 "\n"; heading = "" } \
+		!/^- / { line = (heading == "" ? $$0 "\n" : "") } \
+		inversion { found = found line } \
+		inunreleased { unreleased = unreleased line } \
 		END { printf "%s", (found != "" ? found : unreleased) }' CHANGELOG.md
+	@rm -f bin/release-notes-previous.txt
 
 build-gui: ## Build cx with the cxfx GL/GLFW/OpenAL package (needs cgo and X11/GL headers)
 	go build -tags="$(TAGS) $(GUI_TAGS)" -o ./bin/$(CXEXE) ./t11-cx-command-cx
@@ -251,6 +265,9 @@ check-objmodel: ## Check the object model rules of docs/ObjectModel.md and that 
 check-vmloop: ## Check that the vm loop calls nothing, so the Go inliner inlined its memory accessors
 	./check-vmloop.sh
 
+check-vmsize: ## Check that every open VMSIZE code of vmsize-codes.txt marks a variable size field the old loop reads and that the list only shrinks, see docs/IR.md
+	./check-vmsize.sh
+
 check-gcreach: ## Check that the vm and IR base stay GC free and every other GC reach has a GCREACH comment, see docs/GarbageCollector.md
 	./check-gcreach.sh
 
@@ -282,7 +299,7 @@ check-gidtags: ## Check that t0-cx-core-gidtag/gidtag_gen.go is up to date with 
 generate-objmodel: ## Regenerate the Gid, manager and manager test files of t3-cx-core-ast and the site counts of docs/ObjectModel.md
 	go run ./t0-cx-core-objmodelgen -dir t3-cx-core-ast
 
-check: check-tiers llvm-clang check-inits check-ifaces check-names check-parser check-json check-environment check-dependencies check-recovers check-panic check-assert check-objmodel check-gidtags check-opcodes check-gcreach check-vmloop check-strhot vet test-go test test-ptr64 test-386 ## tier, init, interface, naming, JSON, environment, recover, panic, assert, object model, opcode table, GC reach, vm loop and STRHOT checks, vet, Go tests and CX program tests (default, ptr64 and 386)
+check: check-tiers llvm-clang check-inits check-ifaces check-names check-parser check-json check-environment check-dependencies check-recovers check-panic check-assert check-objmodel check-gidtags check-opcodes check-gcreach check-vmloop check-vmsize check-strhot vet test-go test test-ptr64 test-386 ## tier, init, interface, naming, JSON, environment, recover, panic, assert, object model, opcode table, GC reach, vm loop and STRHOT checks, vet, Go tests and CX program tests (default, ptr64 and 386)
 
 bench-compare: ## Time the t0-cx-tools-benchmarks/compare programs in cx and Go (needs taskset, and clang for cx native)
 	go build -tags="$(TAGS)" -o ./bin/$(CXEXE) ./t11-cx-command-cx

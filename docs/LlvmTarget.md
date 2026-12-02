@@ -34,8 +34,8 @@ adds flags after it, so `CX_TINYGO_FLAGS=-no-debug=false` keeps the DWARF.
 and links no LLVM.
 
 * Each function of the image becomes an LLVM function that takes the frame
-  pointer and the call depth when it needs them, and its inputs, and
-  returns its outputs.
+  pointer when it needs it, and its inputs, and returns its outputs. No
+  function takes a call depth.
 * Memory is one global, `cx_mem`, laid out as the vm memory: the stack, the
   data segment, then the scratch. The data segment starts as the image data.
 * A frame variable of `ImageLocals` whose address is never taken becomes an
@@ -45,21 +45,59 @@ and links no LLVM.
   hold. A byte no variable covers whose address is taken keeps the whole
   frame in memory.
 * A load of a literal of `ImageReadOnly` becomes a constant.
-* A function takes the call depth and checks it before each call only when
-  it is in a cycle of calls or calls a function that is (decision D144,
-  optimizations/0004). Every other function has neither, so a program
-  without recursion has no depth check at all. A recursive call sees the
-  depth vm counts, as the functions on the way to it count it too. A
-  program whose deepest chain without recursion could reach the limit
-  checks the depth everywhere. Without recursion the stack check is left
-  out when the stack the call graph gives fits `-stack-size`.
-* Every check of vm stops the native run the same way: the call depth and
-  stack size of a call, an index outside its array, an address outside the
-  stack and data segment, and an integer division by zero. An index check is
+* A recursive function compiles like C, with no call depth and no stack
+  check. See [Recursion and the stack](#recursion-and-the-stack) for the
+  compile-time report and the optional stack guard.
+* The stack in `cx_mem` is checked against `-stack-size` before a call as
+  vm checks it, unless it fits: without recursion the stack the call graph
+  gives, with recursion the frames on the way to a cycle and the stack vm
+  fills at its 1000 frames. A function of a cycle whose frame stays in
+  `cx_mem` always keeps the check, as its frames have no bound.
+* Every check of vm stops the native run the same way: the stack size of a
+  call, an index outside its array, an address outside the stack and data
+  segment, and an integer division by zero. An index check is
   one compare and one branch: a mask when the length is a power of two, an
   unsigned compare with the length otherwise, with a comment in the IR
   naming the check (optimizations 0006 and 0007). The run prints the line vm
   prints and exits with its exit code.
+
+## Recursion and the stack
+
+This section says how the native target treats recursion. Requirement 14 of
+[Requirements.md](Requirements.md) puts the checks at compile time and keeps
+the runtime doing as little work as possible.
+
+* `cx build` finds every cycle of calls, direct or mutual, at compile time
+  and warns at the call that closes it (D144). `--recursion-refuse` makes
+  each warning an error, and the program does not build. A program with no
+  cycle gets its deepest call chain and the stack bytes it needs.
+* By default nothing checks the native stack. A recursive function compiles
+  as in C, and the stack limit of the host, the guard page or
+  `RLIMIT_STACK`, stops a runaway recursion with a crash such as SIGSEGV.
+  No call is made `notail`, so LLVM may turn a call in tail position into a
+  jump.
+* `--llvm-stack-guard` turns on the stack guard of D143 for a clean stop. A
+  function in a cycle of calls, or one that calls a function that is,
+  reads the stack pointer with `llvm.stacksave` once at entry and stops the
+  run when it is below a limit the entry sets once: its own stack pointer
+  less a budget of bytes. That is one load, compare and branch per call of
+  such a function. A function in a cycle with no path to a return that
+  avoids the cycle makes its calls `notail`, so its runaway recursion grows
+  the stack and reaches the check instead of looping.
+* The budget is `--llvm-stack-bytes`, which needs `--llvm-stack-guard`, or
+  by default 7/8 of the stack of the main thread: the soft `RLIMIT_STACK`
+  on Linux and macOS (8 MiB when it is unlimited), 1 MiB on Windows, the
+  reserve of its linkers, and the `default-stack-size` of the target for
+  TinyGo off Linux and for wasm. On wasm the stack pointer is
+  `__stack_pointer`, the shadow stack in linear memory, which TinyGo runs
+  with `-scheduler=none`.
+* With the guard, an overflow prints the stack overflow line of vm with the
+  limit, `error: fib.cx:9, CX_RUNTIME_STACK_OVERFLOW_ERROR, stack overflow,
+  native stack limit 7340032 bytes`, and exits with its exit code, 6. The
+  execution records build their native form with the guard, so it matches
+  vm.
+* [RuntimeChecks.md](RuntimeChecks.md) lists the checks that remain in
+  every executor and which of them compile-time analysis could replace.
 
 ## Templates and the runtime
 
@@ -147,11 +185,25 @@ variable, read from its memory. A native program keeps most variables in
 registers, so it prints the error line alone. The execution records check
 the native output up to the call stack.
 
-A function outside a cycle of calls does not check the call depth. When a
-recursive program is at the depth limit and calls a chain of two or more
-such functions, vm stops with a stack overflow inside the chain, and the
-native run finishes the chain and stops only at a later depth check, if
-it reaches one.
+vm stops a run at 1000 nested calls. A native run has no call limit and
+stops when the stack runs out, or with `--llvm-stack-guard` when it passes
+its byte budget, so a recursion deeper than
+1000 calls, such as Ackermann(3, 8) at about 2047, finishes natively where
+vm stops with a stack overflow. A recursion that does overflow stops at
+another depth than in vm. Without the guard it crashes. With the guard its
+line names the function entry, and the execution records accept that line
+in place of the one vm prints.
+
+A recursive call in tail position may become a jump, as in C, and then
+takes no stack. A function that recurses for ever through a call in tail
+position loops for ever, where vm stops at its call limit. With the guard,
+only one with a base case does.
+
+On wasm, the engine keeps the frames of a function whose variables all
+live in registers on its own stack, not on `__stack_pointer`. A runaway
+recursion of such functions ends with the stack overflow of the engine,
+`RangeError: Maximum call stack size exceeded` under Node, and not with the
+CX error line.
 
 ## Execution records
 
@@ -173,3 +225,35 @@ x86-64 desktop with clang 23.1.4, net milliseconds, the median of 5 runs:
 | struct | 10540 | 951 | 2.4 | 2.0 | 1.2 |
 | memtest | 24034 | 1738 | 9.8 | 15.8 | 0.6 |
 | primes | 12066 | 740 | 55.5 | 57.3 | 1.0 |
+
+The stack check of D143 in place of the depth check, the compare programs
+fib (fib(34)) and ackermann (350 times Ackermann(3, 5)), wall time in
+microseconds with process start, the median of 11 runs per build and the
+median over five builds that link padding of 8 to 168 bytes first, on one
+core of the same desktop:
+
+| benchmark | depth check | stack check |
+|---|---:|---:|
+| fib | 30251 | 27418 |
+| ackermann | 31926 | 24982 |
+
+The stack check was faster in each of the five builds of both.
+
+The stack check is off by default since requirement 14. The same method,
+median of 11 runs per build over five padded builds, compares the default
+with `--llvm-stack-guard`. This run was on a loaded machine (load average
+about 7), so its absolute times are above the table before. Compare the
+columns, not the runs:
+
+| benchmark | no guard, the default | `--llvm-stack-guard` |
+|---|---:|---:|
+| fib | 32941 | 35812 |
+| ackermann | 4341 | 29253 |
+| ackermann, argument opaque | 21730 | 26510 |
+
+The default was faster in each of the five builds of all three. Without the
+guard `ackermann` has no side effect, so LLVM moves the call with constant
+arguments out of the loop of 350 rounds and runs it once, as it would in C.
+The guard, a possible stop, prevents that. The third row passes
+`5 + os.ArgCount() * round`, which is 5 at run time but unknown to LLVM, so
+all 350 calls run and only the cost per call differs.

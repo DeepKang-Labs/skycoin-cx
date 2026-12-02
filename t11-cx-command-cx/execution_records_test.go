@@ -95,6 +95,23 @@ var executionRecordForms = []executionRecordForm{executionRecordFormOld, executi
 // output is checked against the recorded output cut there.
 var executionRecordCallStack = []byte("\n===Callstack===\n")
 
+// executionRecordStackOverflow matches the last line of a stack overflow.
+// A native program stops at its own stack limit, not at the 1000 frames of
+// vm, so its line may name another place and adds the limit (D143).
+var executionRecordStackOverflow = regexp.MustCompile(`(?m)^error: [^\n]*:\d+, CX_RUNTIME_STACK_OVERFLOW_ERROR, stack overflow(, native stack limit \d+ bytes)?\n\z`)
+
+// executionRecordNativeMatches reports whether the stdout of a native run
+// is the recorded stdout cut at the call stack, the stack overflow line
+// aside.
+func executionRecordNativeMatches(native []byte, recorded []byte) bool {
+	if bytes.Equal(native, recorded) {
+		return true
+	}
+	nativeAt := executionRecordStackOverflow.FindIndex(native)
+	recordedAt := executionRecordStackOverflow.FindIndex(recorded)
+	return nativeAt != nil && recordedAt != nil && bytes.Equal(native[:nativeAt[0]], recorded[:recordedAt[0]])
+}
+
 // executionRecord is one line of the records section.
 type executionRecord struct {
 	recordHash  string
@@ -723,7 +740,7 @@ func TestExecutionRecords(t *testing.T) {
 				return false
 			}
 			if cut := bytes.Index(recorded, executionRecordCallStack); (form == executionRecordFormNative || form == executionRecordFormImageCore) && cut >= 0 {
-				return bytes.Equal(run.stdout, append(recorded[:cut:cut], '\n'))
+				return executionRecordNativeMatches(run.stdout, append(recorded[:cut:cut], '\n'))
 			}
 			return executionRecordHash(run.stdout) == record.outputHash
 		}
@@ -957,13 +974,14 @@ func executionRecordsChildArguments(value string) []string {
 
 // native builds name with cx build --target=llvm into dir and runs the
 // executable on input. A program that calls a system library has no native
-// form.
+// form. It builds with --llvm-stack-guard, so a runaway recursion stops
+// with the stack overflow of vm.
 func (harness executionRecordHarness) native(dir string, index int, name string, input executionRecordInput) executionRecordFormOutcome {
 	output := filepath.Join(dir, fmt.Sprintf("native-%d", index))
 	if runtime.GOOS == "windows" {
 		output += ".exe"
 	}
-	buildArgs := append([]string{buildCommand, "--target=" + buildTargetLlvm}, strings.Fields(name)...)
+	buildArgs := append([]string{buildCommand, "--target=" + buildTargetLlvm, "--llvm-stack-guard"}, strings.Fields(name)...)
 	buildArgs = append(buildArgs, "-o", output)
 	build := executionRecordProcess(harness.t, harness.cxExecutable, []string{"CX_TEST_RUN_MAIN=1"}, harness.tests, "", buildArgs...)
 	switch {
@@ -971,6 +989,10 @@ func (harness executionRecordHarness) native(dir string, index int, name string,
 		return executionRecordFormOutcome{note: "uses the cxir library, which has no native form"}
 	case build.exitCode != valuetypes.CXSuccess && bytes.Contains(build.stderr, []byte(buildLlvmCompilerRefusal)):
 		return executionRecordFormOutcome{note: "uses the compiler library, which has no native form"}
+	case build.exitCode != valuetypes.CXSuccess && bytes.Contains(build.stderr, []byte(buildLlvmHeapRefusal)):
+		return executionRecordFormOutcome{note: "uses the heap or a str operation, which have no native form yet"}
+	case build.exitCode != valuetypes.CXSuccess && bytes.Contains(build.stderr, []byte(buildLlvmHostRefusal)):
+		return executionRecordFormOutcome{note: "reads the clock or calls os.Exit, which have no native form yet"}
 	case build.exitCode != valuetypes.CXSuccess:
 		return executionRecordFormOutcome{run: build, applicable: true, note: "cx build --target=llvm failed"}
 	}
@@ -1023,6 +1045,8 @@ func (harness executionRecordHarness) imageCore(dir string, index int, runner st
 	switch {
 	case build.exitCode != valuetypes.CXSuccess && bytes.Contains(build.stderr, []byte("which cx-core-image does not link")):
 		return executionRecordFormOutcome{note: "uses the file, net or compiler library"}
+	case build.exitCode != valuetypes.CXSuccess && bytes.Contains(build.stderr, []byte(core.ExecutorImageHeapRefusal)):
+		return executionRecordFormOutcome{note: "uses the heap, which an image file cannot collect yet"}
 	case build.exitCode == valuetypes.CXRuntimeLibraryDisabled:
 		return executionRecordFormOutcome{note: "is refused before it runs"}
 	case build.exitCode != valuetypes.CXSuccess:

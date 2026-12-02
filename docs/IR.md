@@ -92,7 +92,7 @@ A function is finished by `actions.FunctionHeader`, which adds the
 * type checks each expression (`TypesCheck`, `checkOperatorOperands`) and
   replaces untyped operators with typed ones in `TypedOperatorResolve`,
   so `+` on `i32` becomes `i32.add`,
-* sets `CXFunction.LineCount = len(fn.Expressions)` and `CXFunction.Size`
+* sets `CXFunction.ExpressionCount = len(fn.Expressions)` and `CXFunction.Size`
   to the frame size.
 
 ## The program
@@ -106,8 +106,8 @@ A function is finished by `actions.FunctionHeader`, which adds the
 | `ProgramInput` | `[]CXArgumentIndex` | OS arguments |
 | `Memory` | `[]byte` | Stack, data and heap segments |
 | `CallStack` | `[]CXCall` | `constants.CALLSTACK_SIZE` (1000) frames, outside `Memory` |
-| `CallCounter` | `types.Pointer` | Index of the running frame in `CallStack` |
-| `Terminated` | `bool` | Set by `popStack` when `main` returns |
+| `CallStackTop` | `types.Pointer` | Index of the running frame in `CallStack` |
+| `ProgramHalted` | `bool` | Set by `stepReturnRun` when `main` returns |
 | `Version` | `int64` | `constants.LanguageVersionCurrent`, see [Serialized form](#serialized-form) |
 | `ProgramLibrariesUsed` | `[constants.LibraryCount]bool` | System libraries the program calls, by library number |
 | `ProgramLibrariesEnabled` | `[constants.LibraryCount]bool` | System libraries the run may call, from `--enable` |
@@ -139,7 +139,7 @@ in the source and becomes a generational index under the object model in
 `CXFunction.ListOfPointers`, `CXAtomicOperator.Inputs`,
 `CXAtomicOperator.Outputs`, `CXArgument.StructType`,
 `CXArgument.ArgDetails`, `CXTypeSignature.ArgDetails`,
-`CXTypeSignature_Struct.StructType` and `CXCall.Operator`.
+`CXTypeSignature_Struct.StructType` and `CXCall.Function`.
 
 ## Packages, functions and structs
 
@@ -152,15 +152,15 @@ in `CXPackages`, and three name maps, `Imports` (to `CXPackageIndex`),
 `ast.CXFunction` (`t3-cx-core-ast/cxfunction_def.go`) has
 
 * `Index`, `Name` and `Package`,
-* `AtomicOPCode`, the opcode number, 0 for a user function.
-  `CXFunction.BuiltIn` is `AtomicOPCode != 0`,
+* `Opcode`, the opcode number, 0 for a user function.
+  `CXFunction.BuiltIn` is `Opcode != 0`,
 * `LibraryNumber` and `LibraryFunctionNumber`, the system library function
-  that an `AtomicOPCode` of `constants.OP_LIBRARY_CALL` (795) calls, 0
+  that an `Opcode` of `constants.OP_LIBRARY_CALL` (795) calls, 0
   otherwise,
 * `Inputs` and `Outputs`, each a `*CXStruct` whose `Fields` are
   `CXTypeSignatureIndex` values for the parameters,
 * `Expressions []CXExpression`, the body,
-* `LineCount`, equal to `len(Expressions)`,
+* `ExpressionCount`, equal to `len(Expressions)`,
 * `Size types.Pointer`, the frame size in bytes, parameters included,
 * `FileName`, `FileLine`, `FileColumn` and `LocalVariables`, used while compiling,
 * `ListOfPointers []*CXArgument` and `ListOfSlots []CXFunctionSlot`, the GC
@@ -172,10 +172,10 @@ in `CXPackages`, and three name maps, `Imports` (to `CXPackageIndex`),
 calls a native operator gets its own copy of the native, made by
 `CXProgram.NativeFunctionInArrayAdd` from `ast.NativeFunctionOf(prgrm, opcode)`,
 which makes it from `constants.OpcodeSignatureTable`. The copy has
-`AtomicOPCode` set and no `Expressions`. A system library function is the
+`Opcode` set and no `Expressions`. A system library function is the
 native `ast.NativeFunctionOf(prgrm, ast.LibraryFunctionKey(library, function))`
 makes from `constants.LibraryFunctionSignatureTable`, a negative key that
-is also its code in `ast.NativeNames`. Its copy has `AtomicOPCode`
+is also its code in `ast.NativeNames`. Its copy has `Opcode`
 `OP_LIBRARY_CALL` and the two library numbers, and adding it marks the
 library in `CXProgram.ProgramLibrariesUsed`.
 
@@ -219,26 +219,26 @@ A `CX_ATOMIC_OPERATOR` expression points at an `ast.CXAtomicOperator`
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `Operator` | `CXFunctionGid` | What runs, see below |
+| `Callee` | `CXFunctionGid` | What runs, see below |
 | `Inputs`, `Outputs` | `*CXStruct` | `Fields` are the `CXTypeSignatureIndex` of each operand. Read them with `InputsGet(prgrm)` and `OutputsGet(prgrm)` |
-| `Function` | `CXFunctionGid` | The function this expression belongs to |
+| `EnclosingFunction` | `CXFunctionGid` | The function this expression belongs to |
 | `Package` | `CXPackageIndex` | The package of that function |
 | `Label` | `string` | `goto` label, empty otherwise |
-| `ThenLines`, `ElseLines` | `int` | Relative jump distances for `jmp`, `goto`, `break` and `continue` |
+| `ThenDelta`, `ElseDelta` | `int` | Relative jump distances for `jmp`, `goto`, `break` and `continue` |
 
-`Operator` takes one of three forms.
+`Callee` takes one of three forms.
 
 * `CXFunctionGidNil`. `CxIrStateFunctionGetOrNil` returns nil and the expression is a
   variable declaration. It has one output and no inputs, and the VM
-  zeroes the output's bytes (`wipeDeclarationMemory`).
-* A `CXFunction` with `AtomicOPCode != 0`. The expression is a native
-  operation and `ast.OpcodeDispatch` runs `AtomicOPCode` through the generated
+  zeroes the output's bytes (`stepDeclarationRun`).
+* A `CXFunction` with `Opcode != 0`. The expression is a native
+  operation and `ast.OpcodeDispatch` runs `Opcode` through the generated
   switch.
   For `OP_LIBRARY_CALL` the loop first checks
   `CXProgram.ProgramLibrariesEnabled[LibraryNumber]`, one indexed load and
   compare, then calls the generated switch of the library,
   `ast.LibraryDispatches[LibraryNumber]`, with `LibraryFunctionNumber`.
-* A `CXFunction` with `AtomicOPCode == 0`. The expression calls that user
+* A `CXFunction` with `Opcode == 0`. The expression calls that user
   function.
 
 Inputs are read and outputs written in order. A call `y = f(a, b)` has
@@ -251,35 +251,35 @@ no outputs, and nested calls get temporaries named `*tmp_<n>`
 All control flow uses four opcodes, each with handlers in
 `t4-cx-runtime-opcodes/op_misc.go`.
 
-| Opcode | Number | Handler | Effect on `CXCall.Line` before the VM adds 1 |
+| Opcode | Number | Handler | Effect on `CXCall.ExpressionIndex` before the VM adds 1 |
 | --- | --- | --- | --- |
-| `jmp` | `OP_JMP` = 2 | `OpJmp` | `+ ThenLines` if input 0 is true, `+ ElseLines` if false |
-| `goto` | `OP_GOTO` = 13 | `OpGoto` | `+ ThenLines` |
-| `break` | `OP_BREAK` = 14 | `OpBreak` | `+ ThenLines` |
-| `continue` | `OP_CONTINUE` = 15 | `OpContinue` | `+ ThenLines` |
+| `jmp` | `OP_JMP` = 2 | `OpJmp` | `+ ThenDelta` if input 0 is true, `+ ElseDelta` if false |
+| `goto` | `OP_GOTO` = 13 | `OpGoto` | `+ ThenDelta` |
+| `break` | `OP_BREAK` = 14 | `OpBreak` | `+ ThenDelta` |
+| `continue` | `OP_CONTINUE` = 15 | `OpContinue` | `+ ThenDelta` |
 
-`CXCall.Call` adds 1 to `Line` after every native, so a jump at index `i`
+`CXCall.Call` adds 1 to `ExpressionIndex` after every native, so a jump at index `i`
 with distance `n` continues at `i + n + 1`. `n = 0` falls through.
 
 * `if` (`actions.SelectionExpressions`) emits the condition, a `jmp` on
-  its result with `ThenLines = 0` and `ElseLines = len(then) + 2`, the
+  its result with `ThenDelta = 0` and `ElseDelta = len(then) + 2`, the
   then block, and a `jmp` on a literal `true` with
-  `ThenLines = len(else)` that skips the else block.
+  `ThenDelta = len(else)` that skips the else block.
 * `for` (`actions.IterationExpressions`) emits a `jmp` at the top that
   leaves the loop when the condition is false, and a `jmp` on `true` at
-  the bottom with a negative `ThenLines` back to the condition.
+  the bottom with a negative `ThenDelta` back to the condition.
   `break` and `continue` get their distances there and become a `jmp` on
   `true`, so an enclosing loop leaves them alone. One that no loop resolved
   is a compile error. A literal or variable condition is read in place.
 * `goto L` is an `OP_GOTO` expression whose `Label` is `L`, and the
   statement labelled `L` has the same `Label` on each expression that has
   none yet. `actions.GoTosResolve`
-  finds that expression at index `j` and sets `ThenLines = j - i - 1`.
+  finds that expression at index `j` and sets `ThenDelta = j - i - 1`.
 * `return` (`actions.ReturnExpressionsJmpAdd`) is an `OP_GOTO` with a
-  generated label `*lbl_<n>` and `ThenLines = types.MAX_INT32`, which
-  moves `Line` past `LineCount` and so returns.
+  generated label `*lbl_<n>` and `ThenDelta = types.MAX_INT32`, which
+  moves `ExpressionIndex` past `ExpressionCount` and so returns.
 
-`OP_ABS_JMP` (3, `OpAbsJmp`) sets `Line` to `ThenLines` or `ElseLines`
+`OP_ABS_JMP` (3, `OpAbsJmp`) sets `ExpressionIndex` to `ThenDelta` or `ElseDelta`
 directly, but the compiler never emits it.
 
 ## Arguments and type signatures
@@ -380,6 +380,8 @@ run, so the heap grows without a Go allocation (D42). `Stack.StartsAt` stays 0.
 * Data. `actions.PrimaryWrite` (`t4-cx-compiler-astbuild/misc.go`) appends every
   literal and global to the data segment at compile time, grows
   `Data.Size` and moves `Heap.StartsAt` to `Data.StartsAt + Data.Size`.
+  `libraries.ProgramMake` starts both at the stack size, so a program
+  without data has its heap right after the stack.
   A literal's `Offset` is absolute.
 * Heap. `ast.SequenceAllocate` (`t3-cx-core-ast/ast_memory.go`) allocates objects.
   `Heap.Pointer` is relative to `Heap.StartsAt`, and the first
@@ -402,20 +404,22 @@ builds.
 
 ## How the VM runs an expression
 
-`ast.CXCall` (`t3-cx-core-ast/cxcall_def.go`) is a frame with `Operator`
-(`*CXFunction`), `Line` and `FramePointer`. `CXCall.Call` runs
-`Operator.Expressions[Line]`.
+`ast.CXCall` (`t3-cx-core-ast/cxcall_def.go`) is a frame with `Function`
+(`*CXFunction`), `ExpressionIndex` and `FramePointer`. `CXCall.Call` runs
+`Function.Expressions[ExpressionIndex]`.
 
-1. If `Line >= Operator.LineCount`, `popStack` copies the callee's outputs
+1. If `ExpressionIndex >= Function.ExpressionCount`, `stepReturnRun` copies the callee's outputs
    into the caller's output operands, resets `Stack.Pointer` to the
    frame pointer and moves the caller to its next line.
-2. A `CX_LINE` expression only increments `Line`.
-3. A declaration zeroes its output and increments `Line`.
+2. A `CX_LINE` expression only increments `ExpressionIndex`. A run to the end
+   steps over line markers before a step instead of taking a step for each, and
+   a run of a given number of steps still counts them.
+3. A declaration zeroes its output and increments `ExpressionIndex`.
 4. A native fills two `[]CXValue` with the operands' type signature,
-   size, final offset and type in `builtInOperatorRun`, calls
-   `OpcodeDispatch(prgrm, AtomicOPCode, inputs, outputs)`, and increments `Line`.
-5. A user call (`nonAtomicOperatorRun`) increments `CallCounter`,
-   sets the new frame at `Stack.Pointer`, adds `Operator.Size` to
+   size, final offset and type in `stepNativeRun`, calls
+   `OpcodeDispatch(prgrm, Opcode, inputs, outputs)`, and increments `ExpressionIndex`.
+5. A user call (`stepCallRun`) increments `CallStackTop`,
+   sets the new frame at `Stack.Pointer`, adds `Function.Size` to
    `Stack.Pointer`, zeroes the frame and copies the inputs into the
    callee's parameter offsets. A `PASSBY_REFERENCE` input is copied as its
    address.
@@ -477,7 +481,7 @@ segment holds the four literals.
 | 1048584 | `06 00 00 00` | `6` |
 | 1048588 | `01` | `true`, made by `SelectionExpressions` |
 
-`sum` is `CXFunctions[0]`, `Size` 12, `LineCount` 2. Parameters `1:a` at
+`sum` is `CXFunctions[0]`, `Size` 12, `ExpressionCount` 2. Parameters `1:a` at
 frame offset 0 and `2:b` at 4, output `3:c` at 8, all `TYPE_ATOMIC` with
 `Meta` 4 (`i32`).
 
@@ -486,7 +490,7 @@ frame offset 0 and `2:b` at 4, output `3:c` at 8, all `TYPE_ATOMIC` with
 | 0 | `CX_LINE` | `CXLines[0]` | | line 3 | | |
 | 1 | `CX_ATOMIC_OPERATOR` | `CXAtomicOps[3]` | opcode 383 `i32.add` | `1:a` @0, `2:b` @4 | `3:c` @8 | 0, 0 |
 
-`main` is `CXFunctions[1]`, `Size` 5, `LineCount` 11. Local `1:x` (i32)
+`main` is `CXFunctions[1]`, `Size` 5, `ExpressionCount` 11. Local `1:x` (i32)
 is at frame offset 0 and the temporary `*tmp_0` (bool) at 4.
 
 | # | `Type` | Arena index | Operator | Inputs | Outputs | Then, Else |
@@ -506,10 +510,10 @@ is at frame offset 0 and the temporary `*tmp_0` (bool) at 4.
 Every operand here is `TYPE_ATOMIC`. Offsets below 1048576 are frame
 offsets and the others are data addresses.
 
-When `x > 6` is false, the `jmp` at 6 adds `ElseLines` 4 and the VM adds
-1, so `Line` becomes 11, which equals `LineCount`, and `main` returns.
-When it is true, `Line` becomes 7 and the then block runs. The `jmp` at
-10 has an empty else block to skip, so its `ThenLines` is 0.
+When `x > 6` is false, the `jmp` at 6 adds `ElseDelta` 4 and the VM adds
+1, so `ExpressionIndex` becomes 11, which equals `ExpressionCount`, and `main` returns.
+When it is true, `ExpressionIndex` becomes 7 and the then block runs. The `jmp` at
+10 has an empty else block to skip, so its `ThenDelta` is 0.
 
 `sum` and `i32.add` resolve differently although both are called the same
 way. `sum` stays a user function call at index 2, and `+` becomes the
@@ -602,11 +606,11 @@ serializations of the same program are byte for byte equal
 
 | Section | Contents |
 | --- | --- |
-| program | stack, data and heap bounds, the heap cap `Heap.Max`, `Packages`, `CurrentPackage`, `ProgramInput`, the call stack length, `CallCounter` and the entries in use, `Terminated`, `ProgramLibrariesUsed` and `ProgramLibrariesEnabled` as a count and one bool per library, `SysInitExpressions` |
+| program | stack, data and heap bounds, the heap cap `Heap.Max`, `Packages`, `CurrentPackage`, `ProgramInput`, the call stack length, `CallStackTop` and the entries in use, `ProgramHalted`, `ProgramLibrariesUsed` and `ProgramLibrariesEnabled` as a count and one bool per library, `SysInitExpressions` |
 | strings | every string pool slot in order, whether the pool is frozen, the four `CxIrStateName*` Gids and `SourceFileMng` |
 | packages | `CXPackages`, with imports, functions, structs and methods by name Gid, and the globals struct |
 | structs | `CXStructs` |
-| functions | `CXFunctionMng`, its slots and each live function with `AtomicOPCode`, `LibraryNumber`, `LibraryFunctionNumber`, inputs, outputs, expressions, local variables, `ListOfPointers`, `EscapeInputs` and `ListOfSlots` |
+| functions | `CXFunctionMng`, its slots and each live function with `Opcode`, `LibraryNumber`, `LibraryFunctionNumber`, inputs, outputs, expressions, local variables, `ListOfPointers`, `EscapeInputs` and `ListOfSlots` |
 | expressions | `CXAtomicOps` and `CXLineMng` |
 | arguments | `CXArgumentMng` and `CXArgumentDebugMng` |
 | type signatures | `CXTypeSignatureMng`, `CXTypeSignature_ArrayMng` and `CXTypeSignature_StructMng` |
@@ -811,13 +815,13 @@ one loop, and vm fails on a program that does not lower.
   that no instruction writes or takes the address of, which a compiler may
   read as constants.
 * `CX_LINE` expressions become `ir.Line` entries, a pc where a source line
-  starts. A jump target, counted in expressions by `ThenLines` and
-  `ElseLines`, becomes a pc. A target at or past `LineCount` becomes the
+  starts. A jump target, counted in expressions by `ThenDelta` and
+  `ElseDelta`, becomes a pc. A target at or past `ExpressionCount` becomes the
   final `OpcodeReturn`.
 * A call becomes `OpcodeCallFrame` (zero the callee frame at the stack
   pointer), one `OpcodeCallArg` per input, `OpcodeCall`, then one
   `OpcodeCallResult` per output the caller receives, the same copies
-  `nonAtomicOperatorRun` and `popStack` make.
+  `stepCallRun` and `stepReturnRun` make.
 * A call through `LibraryCall`, `osproc.Run` of the osproc library, does not
   lower, `ReasonLibraryFunctionOutsideSubset`. The image has no library call
   opcode (D119).
@@ -858,8 +862,9 @@ one loop, and vm fails on a program that does not lower.
   `InstrAux`, and the table is not a read only span (D152).
 
 The subset is the bool, integer and float operators, conversions and print,
-`string.PrintLine`, `printf` with a str literal format, identity, declarations,
-the jumps, `test` on non-string values and calls. Anything else gives a
+`string.PrintLine`, `printf` and `sprintf` with a str literal format, str
+concatenation, equality and ordering, identity, declarations, the jumps,
+`test` and calls. Anything else gives a
 `lower.Failure` with a `ReasonCode`.
 
 * An operand may index arrays, select struct fields and dereference pointers,
@@ -868,24 +873,28 @@ the jumps, `test` on non-string values and calls. Anything else gives a
   `OpcodeAddressDeref` code that writes the address to a scratch slot, and
   `OpcodeAddressLoad` or `OpcodeAddressStore` moves the value. The
   addresses are computed before a built-in runs and after a call returns, as
-  in the old loop. A slice or the heap stays outside the subset.
-* The scratch is `ImageScratchSize` bytes after the data segment, used by one
-  expression at a time. The old loop has no scratch, so it is not compared.
+  in the old loop. Slice indexes and the heap are in the subset, see
+  [Heap](#heap).
+* The scratch is `ImageScratchSize` bytes after the heap, or after the data
+  segment for an image without a heap, used by one expression at a time.
+  The old loop has no scratch, so it is not compared.
 * A stack operand must fit the frame of its function. The old loop lets a
   larger one, from a recursive struct type, run into the data segment.
 * Taking an address, in identity or a call by reference, is
   `OpcodeAddressOf` or `OpcodeAddressPointer`, by the type tests `OpIdentity`
-  and `nonAtomicOperatorRun` make.
+  and `stepCallRun` make.
 * `printf` reads its format at lower time as `buildString` does. Constant text
   goes to `ImageText` and `OpcodePrintText`, each value to
-  `OpcodePrintValue` or `OpcodePrintStr`. `%v` on a whole array, struct or
-  pointer stays outside. `TestLowerCompare` lowers every program
-in `tests/` and, for each one that lowers completely, compares the memory
+  `OpcodePrintValue` or `OpcodePrintStr`. `%v` on a whole array, slice, struct
+  or pointer is a print plan, see [Strings](#strings-and-print-plans).
+
+`TestLowerCompare` lowers every program in `tests/` and, for each one that
+lowers completely, compares the memory
 after the old loop and vm. `TestExecutionRecords` checks stdout and the exit
 code of both against the execution records, see
 [ExecutionRecords.md](ExecutionRecords.md).
 
-`vm.Machine` holds the memory (stack, data segment, then scratch), a fixed array
+`vm.Machine` holds the memory (stack, data segment, heap, then scratch), a fixed array
 of `ir.ImageCallDepthMax` frames and an output buffer, all sized before the
 run. `Run` runs one entry function and returns a `vm.Stop` code and a pc,
 never a string. The caller runs `*init`, then `main` in the frame after it,
@@ -907,7 +916,7 @@ as `execute.RunCompiled` does.
   index, `CX_RUNTIME_INVALID_CAST` as in `types.I32ToPtrCast`, and
   `StopIndexOutOfRange` an index at or past the length,
   `CX_RUNTIME_SLICE_INDEX_OUT_OF_RANGE` as for a slice. `StopAddressInvalid` is a computed address or str
-  outside the stack and data segment, where the old loop would read the heap.
+  outside the stack, the data segment and the heap.
 * `StopDivideByZero` and `StopStackOverflow` end the run. `printer.VmErrorPrint` prints them as
   the old loop does, the line from `ir.LineAt` and the call stack by copying
   the memory and frames into the program for `StackPrint`. `vm.StopExitCodes` gives the exit code.
@@ -935,6 +944,167 @@ as `execute.RunCompiled` does.
   Gid takes the next generation.
 * The memory of a machine ends with `ir.ImageCheckTailSize` zero bytes
   after the scratch, which no instruction of a lowered program reaches.
+
+### Heap
+
+A program that uses `append`, `len` of a slice, a slice index or an escaped
+local gets a heap, `ImageHeapSize` bytes after the data segment, the heap
+cap. It sits where the old loop puts its heap, `Heap.StartsAt`, so every
+address and every byte the two loops write are the same. `TestLowerCompare`
+compares the stack, the data segment and the heap up to the heap pointer,
+once with the default heap and once with `-heap-initial 0`, where both loops
+collect after every expression that allocates.
+
+* `lower.Program` lowers the program once without a heap. When a function
+  used the heap it lowers it again with the scratch after `ImageHeapSize`
+  bytes, so a program without a heap keeps its small memory, as on a
+  microcontroller.
+* `OpcodeAddressSliceIndexStatic` and `OpcodeAddressSliceIndex` read the
+  slice object a slice variable points to and write the address of an
+  element, after the index check of `finalOffsetSliceIndexes`. A negative
+  index is `StopIndexNegative` and an index at or past the length
+  `StopIndexOutOfRange`, the codes of the old loop.
+* The compiler gives the index of a slice field, as in `t.nodes[i]`, a
+  pointer step and an array step of length 0. The old loop adds the index
+  unchecked and then moves into the slice object and checks it, which is the
+  address and the check of `OpcodeAddressSliceIndex`, so the lowering emits
+  that. A nil slice field differs: the old loop reads memory near address 0
+  with no error, and vm stops with `StopIndexOutOfRange`.
+* `OpcodeSliceLength` reads the length of a slice and `OpcodeStrLength` the
+  size of a str. `len` of an array is `OpcodeI32Constant`, as its type gives
+  it.
+* `OpcodeSliceAppend` is `OpSliceAppend`, with the same capacity growth,
+  object layout and copy. The type checks `OpSliceAppend` makes on every
+  call are made by the lowering, and a program that fails them stays on the
+  old loop. Several elements are copied to one scratch block first.
+* `OpcodeHeapEscapedAllocate` is `EscapedAllocate`. The operand of an
+  escaped local is a dereference of its frame slot.
+* A dereference of a pointer into the heap adds `ObjectHeaderSize`, and
+  taking the address of a value in a heap object takes the header off, as
+  `PointerOfAddress` does. `OpcodeAddressPointer` does that when its `N` is
+  set.
+* `OpcodeHeapCollect` follows every expression that allocates. Past the
+  pressure limit it collects and resizes the heap as `GarbageCollectorTrigger`
+  does. The old loop ticks after every expression, but the pressure only
+  grows at an allocation, so the two collect at the same expressions. The
+  collector is the `vm.HeapCollector` the host gives the machine, which
+  builds the root table from its frames, see
+  [GarbageCollector.md](GarbageCollector.md#the-vm).
+* An allocation past the heap cap is `StopHeapExhausted`, printed with the
+  message of the out of memory error of the old loop.
+* A program whose data segment holds the type table of reflect keeps its
+  heap on the old loop, `ReasonOperandHeap`.
+* An image file holds no root table, so `cx build --target=image` refuses a
+  program with a heap, and `ImageCheck` refuses a heap opcode in an image
+  without one. `cx build --target=llvm` refuses it too, as the C runtime has
+  no heap yet.
+
+### Strings and print plans
+
+A str is a pointer to an object whose payload is its bytes, in the data
+segment for a literal and on the heap otherwise, as in the old loop. The
+executor tells the str operations apart by image opcode, never by a name.
+
+* `OpcodeStrEqual`, `OpcodeStrEqualByPointer` and `OpcodeStrOrdering` are
+  `string.EqualityByByteValue`, `string.EqualityByHeapPointer` and
+  `string.OrderingByByteValue`. `OpcodeTestStrEqual` is `test` of two strs,
+  which `assert` compares by their bytes when the first input is a str.
+  `OpcodeTestEqual` keeps comparing every other value by its memory.
+* `OpcodeStrConcatenation` is `string.Concatenation`. It allocates the new
+  str as `StrConcatSet` does, so `OpcodeHeapCollect` follows it.
+* `string.ByteLength` is `OpcodeStrLength`, `string.ByteIndexOfFirstSubstring`
+  is `OpcodeStrIndex`, and `string.ParseDecimalI32`, `string.ParseDecimalI64`
+  and `string.ParseFloatF64` are `OpcodeStrParseI32`, `OpcodeStrParseI64`
+  and `OpcodeStrParseF64`. Text that does not parse is `StopStrParseInvalid`,
+  the code and message of the old loop.
+* `string.BytesOfString` is `OpcodeSliceOfStr`, a new `[]ui8` whose capacity
+  is its length, or a nil slice for an empty str, as `OpStrBytesOfString`.
+* `string.SubstringByByteRange` writes its range to the format buffer with
+  `OpcodeFormatSubstr`, after the range check of `OpStrSubstr`, and
+  `i32.str` and `i64.str` write the decimal text with `OpcodeFormatValue`.
+  `OpcodeStrOfFormat` then makes the str, as for `sprintf`.
+* `sprintf` lowers as `printf`, its pieces going to `OpcodeFormatText`,
+  `OpcodeFormatValue`, `OpcodeFormatStr` and `OpcodeFormatPlan`, and then
+  `OpcodeStrOfFormat` makes the str. The pieces are written where the
+  payload of the next heap object goes and only counted past the heap cap,
+  so the format buffer is not a Go slice that grows. `OpcodeStrOfFormat`
+  allocates the object around them and keeps them when the heap grows,
+  leaving the bytes `StrBytesSet` would leave. Its output address is
+  computed before the pieces, as the old loop computes it before it runs.
+* `%v` of a whole array, slice, struct or pointer is a print plan, the nodes
+  of `ir.PrintPlanKind` that `PrintableValueAppend` walks for the type of
+  the value, built at lower time and kept in `ImageText`.
+  `OpcodePrintPlan` and `OpcodeFormatPlan` follow the plan from the address
+  of the value and print what the old loop prints, with the same checks
+  against the end of memory. A struct a field points back to is a
+  reference to its node. A print longer than the room in the output stops
+  with `StopOutputFull` and prints the rest after the caller drains it.
+* A program that prints a plan gets a heap, so image files and
+  `--target=llvm` refuse it, and `--target=llvm` refuses the other str
+  opcodes, which have no native form yet.
+
+### Host calls
+
+The calls the micro agents make to the host run on vm on the slow path.
+Each is its own image opcode, and the fast loop does not change.
+
+* `time.UnixNano` and `time.UnixMilli` are `OpcodeTimeUnixNano` and
+  `OpcodeTimeUnixMilli`, which read the host clock as the old loop does.
+  `os.Exit` is `OpcodeOsExit`, which stops with `StopProgramExit`. The host
+  writes the output and ends the run with its code, also from `*init`.
+  These three are the host opcodes, `ir.OpcodeHost`, and
+  `cx build --target=llvm` refuses them.
+* `os.Create`, `os.ReadAllText`, `os.WriteStr`, `os.WriteUI8Slice` and
+  `os.Remove` are library opcodes on the block at sp. They clean the path
+  as the old loop does and run a host command on `MachineHostProvider`.
+  `OpcodeFileReadAllText` writes its str to the heap. A failed read leaves
+  the str output as it was, because the lowering copies the value of the
+  variable into the block before the call.
+* `osproc.Run`, called through `LibraryCall`, is `OpcodeOsprocRun`.
+  `MachineProgramRun` runs it, which the host sets from
+  `CXProgram.ProgramOsprocRun`, the function the old loop runs. It has no
+  language opcode of its own, so an image file or a cxir run refuses it.
+* `os.Args` is filled by `Machine.ArgumentsWrite` after `*init` and before
+  `main`, as `osArgsWrite` fills it, when the image has a heap. An image
+  without one never reads it.
+
+### Constant size
+
+Every record the vm reads while it runs has a size fixed before the run
+([#418](https://github.com/skycoin/skycoin-cx/issues/418)). `ir.Instr` is
+32 bytes and `vm.Frame` 12, and the build fails when either changes. The
+frames are a fixed array of `ir.ImageCallDepthMax`, and the memory and output
+buffer are sized by `MachineNew`. The sizes are checked when the program is
+built or loaded, never per instruction.
+
+The old loop still reads compiler records. Each field it reads that is a
+slice, map or pointer has a `// VIOLATION VMSIZE-nnn` comment, and
+`make check-vmsize` fails when the comments and `vmsize-codes.txt` differ,
+so the list only shrinks. A code closes when the old loop stops reading the
+field or the program runs on vm.
+
+| Code | Status | Field |
+| --- | --- | --- |
+| VMSIZE-001 | fixed | `CXCall.Function` is a `CXFunctionGid` |
+| VMSIZE-002, 003 | open | `CXAtomicOperator.Inputs`, `Outputs` |
+| VMSIZE-004, 005, 007, 013, 018 | fixed | names are `StringGid` |
+| VMSIZE-006 | open | `CXStruct.Fields`, the operand list |
+| VMSIZE-008, 009 | open | `CXFunction.Inputs`, `Outputs`, `Expressions` |
+| VMSIZE-010, 021, 024 | off the run path | `CXFunction.LocalVariables`, `CXArgument.DeclarationSpecifiers`, `Inputs`, `Outputs` |
+| VMSIZE-011, 036 | fixed | file names are `SourceFileGid`, `CXLine.LineStr` a `StringGid` |
+| VMSIZE-012 | open | `CXFunction.ListOfPointers`, `ListOfSlots`, the GC roots |
+| VMSIZE-014, 015 | open | `CXTypeSignature_Array.Lengths`, `Indexes` |
+| VMSIZE-016, 017 | open | `CXTypeSignature_Struct.Fields`, `StructType` |
+| VMSIZE-019, 020, 022, 023, 025 | open | `CXArgument.Lengths`, `DereferenceOperations`, `Indexes`, `Fields`, `StructType` |
+| VMSIZE-026, 027 | open | `CXValue.TypeSignature`, `Expression` |
+| VMSIZE-028 | fixed | `CXProgram.Memory` is allocated once for the heap cap before the run (D42) |
+| VMSIZE-029 | open | `CXProgram.CallStack`, a slice sized once before the run |
+| VMSIZE-030, 031 | open | the arenas and `CxIrState` managers |
+| VMSIZE-032, 033, 034 | off the run path | `CXProgram.Packages`, `ProgramError`, `ProgramInput`, `SysInitExpressions` |
+| VMSIZE-035 | open | `CXPackage` maps and `Globals`, read at the start of a run and by aff |
+| VMSIZE-037, 038 | fixed | opcodes run through the generated switch and tables |
+| VMSIZE-039 | fixed | the operand buffers are sized by `RunBuffersPrepare` |
+| VMSIZE-040 | open | `DereferenceStruct.arg` |
 
 ### The image check
 
@@ -968,7 +1138,7 @@ Every program of `tests/` that lowers passes both.
 
 Two programs behave differently on purpose. At the call depth limit the old
 loop crashes with an index out of range in `ast.RuntimeError`, and a runtime
-error in `*init` crashes it because `runSysInitFunc` has no recover. vm
+error in `*init` crashes it because `sysInitRun` has no recover. vm
 prints a stack overflow or runtime error for both.
 
 ## Known oddities
