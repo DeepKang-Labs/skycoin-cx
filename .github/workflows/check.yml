@@ -75,6 +75,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make check-reproducible
+      - run: CX_RELEASE_ARCHIVE_TEST=1 go test -count=1 -run TestReleaseArchiveSingleBinary ./t11-cx-command-cx
 
   vet-gui:
     runs-on: ubuntu-latest
@@ -163,13 +164,18 @@ jobs:
       - run: make run-mcu MCU_TARGET=cortex-m-qemu
       - run: make build-mcu MCU_TARGET=pico
       - run: make build-tinygo build-wasm-tinygo
+      - name: run the TinyGo cx, its version comes from the build info TinyGo stamps
+        run: |
+          ./bin/cx-tinygo --version
+          ./bin/cx-tinygo --help
+          ./bin/cx-tinygo tests/examples/hello-world.cx | grep -qx "Hello World!"
       - name: describe TinyGo coverage separately from chain equality
         run: |
           mkdir -p bin
           {
             printf 'schema 1\nsource %s\nrun %s\nattempt %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
             tinygo version
-            printf 'coverage digest-sandbox-tests llvm-linker-tests cortex-m3-image-vm-smoke pico-build native-cx-build wasm-cx-build\n'
+            printf 'coverage digest-sandbox-tests llvm-linker-tests cortex-m3-image-vm-smoke pico-build native-cx-build wasm-cx-build tinygo-cli-version-help-hello-smoke\n'
             printf 'chain-evidence unsupported: MCU uses the image VM; TinyGo wasm lacks the argument/file bridge\n'
             printf 'chain-equality not-claimed\n'
           } > bin/tinygo-capabilities.txt

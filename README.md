@@ -28,11 +28,28 @@ make build
 
 This puts `cx` and the `cx build` cores (`cx-core`, `cx-core-file` and the
 rest) in `bin/`. Add that directory to your `PATH` to run `cx` from anywhere.
-To update, `git pull` and `make build` again.
+To update, `git pull` and `make build` again. The `cx` of `make build` also
+carries the cores, compressed, so it works when copied anywhere on its own.
 
-`go install github.com/skycoin/skycoin-cx/t11-cx-command-cx@latest` also works, but it
-installs the binary as `t11-cx-command-cx` and builds no cores, so `cx build` needs the
-cores from `make build`.
+A release archive holds one binary, `bin/cx`, which carries the cores of its
+platform. `cx build` unpacks the core it needs into the user cache
+(`~/.cache/cx/cores` on Linux) the first time.
+
+`go install github.com/skycoin/skycoin-cx@latest` (or `@main`) also works.
+Go names the binary after the module, `skycoin-cx`, and it carries no cores,
+so build them once per version before the first `cx build`:
+
+```
+go install github.com/skycoin/skycoin-cx@latest
+skycoin-cx cores
+```
+
+`cx cores` reads the version of cx from its build information, downloads
+that version into the Go module cache and builds every core there with the
+release flags into the user cache, where `cx build` finds them. It needs Go
+on `PATH`, which a `go install` user has. A `cx` built with `go build .` in a
+checkout with local changes or unpushed commits has a version Go cannot
+download, so there use `make build` instead.
 
 ## Hello world
 
@@ -47,7 +64,9 @@ func main() {
 ```
 
 Save it as `hello.cx` and run `./bin/cx hello.cx`. More programs are in
-`tests/examples`. `cx --help` lists the flags.
+`tests/examples`. `cx --help` lists the commands and the flags, and
+`cx build --help` the flags of one command. Every flag takes one or two
+dashes, `-ast` or `--ast`.
 
 ## Build options
 
@@ -179,8 +198,9 @@ and each must give the recorded result. See
 ./hello
 ```
 
-The file is a core binary from `bin/` with the serialized program and a
-trailer appended. At start up the core reads the program from the end of its
+The file is a core binary with the serialized program and a trailer
+appended. `cx build` takes the core from next to `cx`, else from the cores
+`cx` carries, else from the cache that `cx cores` fills. At start up the core reads the program from the end of its
 own file and runs it, on the vm when it lowers and on the old loop otherwise,
 and passes its command line arguments to the program as `os.Args`. On
 Windows name the output `hello.exe`. `--core path` gives another core or a
@@ -281,7 +301,9 @@ that [docs/ObjectModel.md](docs/ObjectModel.md) and
 
 Every Go package, binaries included, sits one level below the root as
 `t<N>-<name>`, where N is its tier in the import graph. A tier N package
-imports only packages of lower tiers. `t11-cx-command-cx` is the cx binary,
+imports only packages of lower tiers. `t11-cx-command-cx` is the cx command,
+`t12-cx-command-main` its main package, and `cx.go` at the root a copy of that
+main, so `go install github.com/skycoin/skycoin-cx@latest` works.
 `t6-cx-command-core` the `cx build` core and `t1-cx-tools-programtest` the CX program test
 runner. `tests/` holds the CX test programs, `lib/` CX libraries and
 `t0-cx-tools-benchmarks/` the benchmarks. `CLEANUP.md` lists every file of the former
@@ -291,7 +313,7 @@ The code follows these rules, each listed in
 [docs/Conventions.md](docs/Conventions.md).
 
 - No Go `func init()` outside package main. Setup is an explicit Init
-  function that `t11-cx-command-cx` main calls in order.
+  function that the cx command calls in order.
 - No interface embeds another interface.
 - Two classes of error and no `recover`. A failure outside the program
   returns its module's error struct, and anything else is an assert that
