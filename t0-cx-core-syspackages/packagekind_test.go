@@ -77,7 +77,10 @@ func packageKindImports(t *testing.T, dir string) []string {
 			t.Fatal(err)
 		}
 		for _, spec := range parsed.Imports {
-			path, _ := strconv.Unquote(spec.Path.Value)
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
 			imports = append(imports, path)
 		}
 	}
@@ -92,7 +95,11 @@ func packageKindAllowlist(t *testing.T) map[string]bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	allowed := map[string]bool{}
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {

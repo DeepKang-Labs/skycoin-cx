@@ -2,6 +2,10 @@
 
 ### Unreleased
 
+#### CI
+
+- Collect chain state hashes, step counts, refusal results and regenerated command-record heads in the existing native, 386 and Go wasm jobs, and compare all six lanes strictly. TinyGo reports its separate capabilities. See [DeterminismCI.md](docs/DeterminismCI.md) (CX09).
+
 #### Language
 
 - Language version 2612010002. The system library `cxshell` (11), `sys/cxshell`, runs a shell script inside the executor with `cxshell.Run(script str) (exitCode i32, stdout str, stderr str)`, off unless `--enable=cxshell` (decision D172). The shell is websh (github.com/0magnet/websh), its 0magnet/sh interpreter and in-process applets, and its `backingfs` puts every file on the `sandbox.FileSystem` backing of the run, never a host path, process, network, environment or clock. What would differ between runs, such as `&`, `$$` or `$RANDOM`, is refused, and any other command fails with `not available in cxshell`. `cx shell` runs a script from the command line. Chain mode and `cx build` refuse the library. `ls -l` prints the owner and group `cx` with no host user lookup, and paths and line endings are the same on every host. See the cxshell section of the language guide
