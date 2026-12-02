@@ -130,7 +130,7 @@ func evidenceContext(tags string) (EvidenceManifest, error) {
 		return manifest, fmt.Errorf("unexpected go env output %q", version)
 	}
 	manifest.GoVersion, manifest.HostOS, manifest.HostArchitecture = values[0], values[1], values[2]
-	names, problem := evidenceCommand("git", "ls-files", "tests/examples/chain", "t11-cx-command-cx/chain_determinism_test.go", "t1-cx-runtime-hostcommand/testdata", "t1-cx-runtime-hostcommand/command_test.go", "t1-cx-runtime-hostcommand/record_test.go", "t1-cx-runtime-hostcommand/determinism_test.go")
+	names, problem := evidenceCommand("git", "ls-files", "tests/examples/chain", "t11-cx-command-cx/chain_determinism_test.go", "t1-cx-runtime-hostrecord/testdata", "t0-cx-runtime-hostcommand/command_test.go", "t1-cx-runtime-hostrecord/record_test.go", "t1-cx-runtime-hostrecord/fixture_test.go", "t1-cx-runtime-hostrecord/determinism_test.go")
 	if problem != nil {
 		return manifest, problem
 	}
@@ -207,7 +207,7 @@ func evidenceCollect(directory, lane, target, tags string) error {
 	}()
 	for _, suite := range []struct{ name, packagePath, testName string }{
 		{"chain", "./t11-cx-command-cx", "TestChainDeterminismEvidence"},
-		{"record", "./t1-cx-runtime-hostcommand", "TestRecordDeterminismEvidence"},
+		{"record", "./t1-cx-runtime-hostrecord", "TestRecordDeterminismEvidence"},
 	} {
 		binary := filepath.Join(binaryDirectory, suite.name+".test")
 		if manifest.TargetOS == "windows" {

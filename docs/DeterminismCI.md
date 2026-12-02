@@ -95,3 +95,7 @@ to this corpus/profile; it does not prove all-input or future equivalence.
 CX09 contribution: Abdullah Yuri Kang / DeepKang-Labs. Architectural
 guidance and technical review: Skycoin CX Project; acceptance remains with
 the project lead and maintainers.
+
+For offline comparison, explicitly set `GITHUB_REPOSITORY`, `GITHUB_SHA`,
+`GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `GITHUB_WORKFLOW` to the intended
+run values. Missing context deliberately fails.

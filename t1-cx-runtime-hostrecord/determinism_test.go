@@ -1,4 +1,4 @@
-package hostcommand
+package hostrecord
 
 import (
 	"bytes"

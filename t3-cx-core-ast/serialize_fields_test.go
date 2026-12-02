@@ -14,11 +14,11 @@ func TestSerializeFieldCounts(t *testing.T) {
 		value  interface{}
 		fields int
 	}{
-		{CXProgram{}, 37}, // ProgramStepLimit, ProgramStepCount, ProgramDebugGoStack and ProgramSourcePath are not written
+		{CXProgram{}, 39}, // ProgramStepLimit, ProgramStepCount, ProgramDebugGoStack, ProgramSourcePath and the host providers are not written
 		{StackSegmentStruct{}, 3},
 		{DataSegmentStruct{}, 2},
 		{HeapSegmentStruct{}, 10}, // GlobalsOffset is compiler state and not written
-		{CxIrState{}, 26},         // CxIrStateGlobalConstants is a compile table and not written
+		{CxIrState{}, 27},         // CxIrStateGlobalConstants and CxIrStateCompileTarget are compile state, not written
 		{CXPackage{}, 8},
 		{CXPackageMethodKey{}, 2},
 		{CXStruct{}, 7},
